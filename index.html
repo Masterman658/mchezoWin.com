@@ -567,9 +567,6 @@
 
     /* =========================================================
        2. DETERMINISTIC MULTI-DEVICE SIGNAL ENGINE
-       - Same roundIndex across ALL devices at any UTC time.
-       - Max signal up to 30.00x, occasional 1.00x - 1.25x,
-         majority skewed toward higher multipliers (2.50x - 22.00x).
        ========================================================= */
     function hashRound(roundIndex) {
       let t = (roundIndex * 0x9e3779b9) >>> 0;
@@ -939,16 +936,40 @@
       });
     }
           /* =========================================================
-       5. CANVAS ANIMATION & LIVE FEED
+       5. COMPLEX CANVAS FLIGHT, RED FLY-AWAY & FRESH ROUND RESET
        ========================================================= */
     const canvas = document.getElementById("aviatorCanvas");
     const ctx = canvas.getContext("2d");
     let lastRenderedRound = null;
+    let wasFlyingLastFrame = false;
 
     const tzNames = [
       "Juma M.", "Amina K.", "Baraka S.", "Neema L.", "Hassan T.",
       "Fatuma R.", "Kelvin D.", "Zuhura P.", "Emmanuel N.", "Rehema B."
     ];
+
+    function getFlightPoint(tNorm, w, h, seed) {
+      // Complex climb: oscillates & banks dynamically without drifting passively to corner
+      const startX = 32;
+      const startY = h - 32;
+      const maxTravelX = Math.max(80, w - 125);
+      const maxClimbY = Math.max(55, h - 82);
+
+      // Non-linear horizontal expansion with breathing/banking wave
+      const bankX = Math.sin(tNorm * Math.PI * 3.5 + seed) * 16 * tNorm;
+      const x = startX + maxTravelX * Math.pow(tNorm, 0.72) + bankX;
+
+      // Complex undulating climb curve (climbs overall while weaving altitude)
+      const waveY =
+        Math.sin(tNorm * Math.PI * 5 + seed * 1.7) * 14 * Math.sin(tNorm * Math.PI) +
+        Math.cos(tNorm * Math.PI * 9 + seed) * 5 * tNorm;
+      const y = startY - maxClimbY * Math.pow(tNorm, 0.78) + waveY;
+
+      return {
+        x: Math.max(24, Math.min(w - 42, x)),
+        y: Math.max(32, Math.min(h - 24, y))
+      };
+    }
 
     function renderLiveFeed(roundIndex, info) {
       const list = document.getElementById("liveFeedList");
@@ -965,8 +986,8 @@
             <div class="feed-row ${won ? "won" : ""}">
               <strong>Wewe (Dau ${id})</strong>
               <span>${Number(st.stake).toLocaleString()}</span>
-              <span>${won ? st.cashedOutAt.toFixed(2) + "x" : (info.isFlying ? "Inaruka" : "-")}</span>
-              <strong style="text-align:right; color:${won ? "#4ade80" : "#94a3b8"};">${won ? "+" + payout.toLocaleString() : "-"}</strong>
+              <span>${won ? st.cashedOutAt.toFixed(2) + "x" : (info.isFlying ? "Inaruka" : "Imepaa")}</span>
+              <strong style="text-align:right; color:${won ? "#4ade80" : "#f87171"};">${won ? "+" + payout.toLocaleString() : (info.isFlying ? "-" : "0")}</strong>
             </div>`;
         }
       });
@@ -1013,7 +1034,8 @@
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
+      // Subtle radar/grid lines
+      ctx.strokeStyle = info.isFlying ? "rgba(148, 163, 184, 0.08)" : "rgba(229, 25, 55, 0.14)";
       ctx.lineWidth = 1;
       for (let x = 0; x < w; x += 48) {
         ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
@@ -1026,71 +1048,108 @@
       const subEl = document.getElementById("statusSub");
       document.getElementById("roundIdLabel").textContent = `Mzunguko #${info.roundIndex}`;
 
-      if (info.isFlying) {
-        const progress = Math.min(1, info.flightElapsedMs / ROUND_DURATION_MS);
-        const startX = 28;
-        const startY = h - 28;
-        const endX = startX + (w - 85) * Math.pow(progress, 0.85);
-        const endY = startY - (h - 75) * Math.pow(progress, 0.9);
+      const seed = (info.roundIndex % 97) * 0.37;
+      const progress = info.isFlying
+        ? Math.min(1, info.flightElapsedMs / ROUND_DURATION_MS)
+        : Math.min(1, (info.crashPoint - 1) / 29);
 
+      const steps = 36;
+      const activeSteps = Math.max(1, Math.floor(steps * Math.max(0.04, progress)));
+
+      // Draw complex multi-segment trajectory
+      ctx.beginPath();
+      for (let s = 0; s <= activeSteps; s++) {
+        const ptT = (s / steps) * progress;
+        const pt = getFlightPoint(ptT, w, h, seed);
+        if (s === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.strokeStyle = info.isFlying ? "#e51937" : "#ef4444";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      const headPt = getFlightPoint(progress, w, h, seed);
+
+      if (info.isFlying) {
+        // Pulsing thruster & plane (no passive drift toward end)
+        const pulse = 5 + Math.sin(Date.now() / 70) * 2;
+        ctx.fillStyle = "rgba(229, 25, 55, 0.25)";
         ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.quadraticCurveTo(startX, endY, endX, endY);
-        ctx.strokeStyle = "#e51937";
-        ctx.lineWidth = 4;
-        ctx.stroke();
+        ctx.arc(headPt.x, headPt.y, pulse + 6, 0, Math.PI * 2);
+        ctx.fill();
 
         ctx.fillStyle = "#ff4d67";
         ctx.beginPath();
-        ctx.arc(endX, endY, 7, 0, Math.PI * 2);
+        ctx.arc(headPt.x, headPt.y, 5, 0, Math.PI * 2);
         ctx.fill();
-        ctx.font = "bold 20px sans-serif";
-        ctx.fillText("✈", endX - 10, endY - 10);
+
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText("✈", headPt.x - 11, headPt.y - 8);
 
         multEl.textContent = info.currentMult.toFixed(2) + "x";
         multEl.classList.remove("crashed");
         multEl.style.color = info.currentMult >= 10 ? "#f472b6" : (info.currentMult >= 2.5 ? "#c084fc" : "#ffffff");
+        subEl.style.color = "#94a3b8";
         subEl.textContent = "Ndege Inaruka — Bonyeza TOA SASA!";
 
         checkAutoCashout(info.currentMult);
       } else {
+        // Red fly-away state locked at crash point
+        ctx.fillStyle = "#ef4444";
+        ctx.beginPath();
+        ctx.arc(headPt.x, headPt.y, 7, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillStyle = "#ef4444";
+        ctx.fillText("✈", headPt.x - 11, headPt.y - 8);
+
         multEl.textContent = info.crashPoint.toFixed(2) + "x";
         multEl.classList.add("crashed");
+        multEl.style.color = "#ef4444";
         const secs = (info.waitRemainingMs / 1000).toFixed(1);
-        subEl.textContent = `Imesimama (${info.crashPoint.toFixed(2)}x) • Mzunguko ujao: ${secs}s`;
+        subEl.style.color = "#f87171";
+        subEl.textContent = `IMEPAA (${info.crashPoint.toFixed(2)}x) • Mzunguko mpya: ${secs}s`;
       }
+    }
+
+    function resetActiveRoundFresh() {
+      [1, 2].forEach(id => {
+        if (stakers[id].mode === "queued") {
+          stakers[id].mode = "active";
+          stakers[id].cashedOutAt = null;
+        } else {
+          stakers[id].mode = "idle";
+          stakers[id].cashedOutAt = null;
+        }
+      });
     }
 
     function gameLoop() {
       const info = getCurrentRoundInfo();
 
+      // Detect new round or transition from flying -> flew away -> fresh round
       if (lastRenderedRound !== info.roundIndex) {
         lastRenderedRound = info.roundIndex;
         renderHistoryRibbon(info.roundIndex);
 
-        if (state.nextRoundOverride && state.nextRoundOverride.roundIndex <= info.roundIndex) {
+        if (state.nextRoundOverride && state.nextRoundOverride.roundIndex < info.roundIndex) {
           state.nextRoundOverride = null;
           saveState();
         }
-
-        [1, 2].forEach(id => {
-          if (stakers[id].mode === "queued") {
-            stakers[id].mode = "active";
-            stakers[id].cashedOutAt = null;
-          } else if (stakers[id].mode === "active" || stakers[id].mode === "cashed") {
-            stakers[id].mode = "idle";
-            stakers[id].cashedOutAt = null;
-          }
-        });
+        resetActiveRoundFresh();
       }
 
-      if (!info.isFlying) {
+      if (wasFlyingLastFrame && !info.isFlying) {
+        // Flight just flew away: settle active bets & start fresh state for next round
         [1, 2].forEach(id => {
           if (stakers[id].mode === "active") {
             stakers[id].mode = "idle";
+            stakers[id].cashedOutAt = null;
           }
         });
       }
+      wasFlyingLastFrame = info.isFlying;
 
       drawStage(info);
       updateStakeButtonsUI();
@@ -1155,9 +1214,10 @@
       document.getElementById("predNextValue").textContent = nextCrash.toFixed(2) + "x";
       document.getElementById("predRoundTag").textContent = `Mzunguko #${nextRound}`;
 
+      // Show EXACT next 3 rounds
       const tbody = document.getElementById("upcomingSignalsBody");
       let rows = "";
-      for (let i = 1; i <= 10; i++) {
+      for (let i = 1; i <= 3; i++) {
         const rIdx = info.roundIndex + i;
         const val = getRoundCrashPoint(rIdx);
         const utcTime = new Date(rIdx * CYCLE_MS).toISOString().slice(11, 19) + " UTC";
